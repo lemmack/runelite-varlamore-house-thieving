@@ -22,11 +22,11 @@ configurations {
 dependencies {
   compileOnly group: 'net.runelite', name:'client', version: runeLiteVersion
 
-  compileOnly 'org.projectlombok:lombok:1.18.20'
-  annotationProcessor 'org.projectlombok:lombok:1.18.20'
+  compileOnly 'org.projectlombok:lombok:1.18.42'
+  annotationProcessor 'org.projectlombok:lombok:1.18.42'
   
   extraLibs group: 'net.runelite', name:'client', version: runeLiteVersion
-  extraLibs 'org.projectlombok:lombok:1.18.20'
+  extraLibs 'org.projectlombok:lombok:1.18.42'
 
   testImplementation 'junit:junit:4.12'
   testImplementation group: 'net.runelite', name:'client', version: runeLiteVersion
@@ -72,7 +72,27 @@ gradle.taskGraph.whenReady { taskGraph ->
     }
   }
 }
-mainClassName = sl_mainclass
+
+application {
+  mainClass = sl_mainclass
+}
+
+tasks.register('runClient', JavaExec) {
+  group = 'runelite'
+  description = 'Launch RuneLite with this plugin loaded for local testing.'
+  classpath = sourceSets.test.runtimeClasspath
+  mainClass = sl_mainclass_full
+  enableAssertions = true
+}
+
+tasks.register('runClientBolt', JavaExec) {
+  group = 'runelite'
+  description = 'Launch RuneLite with this plugin loaded, using Bolt Launcher RuneLite data.'
+  classpath = sourceSets.test.runtimeClasspath
+  mainClass = sl_mainclass_full
+  enableAssertions = true
+  systemProperty 'user.home', "${System.getProperty('user.home')}/.var/app/com.adamcake.Bolt/data/bolt-launcher"
+}
 
 
 publishing {

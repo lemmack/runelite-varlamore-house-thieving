@@ -94,14 +94,9 @@ public class VarlamoreHouseThievingOverlay extends Overlay {
 					|| npc.getId() == VarlamoreHouseThievingPlugin.VICTOR_ID)) {
 				renderEntity(client, graphics, config.colorHomeOwners(), npc);
 			}
-			if (npc.getName().equals(VarlamoreHouseThievingPlugin.WEALTHY_CITIZEN_NAME)) {
+			if (plugin.isWealthyCitizen(npc)) {
 				found_citizen = true;
-				// If they are interacting with child
-				if (config.highlightDistractedCitizens() && npc.isInteracting()) {
-					Actor a = npc.getInteracting();
-					if (a == null || a.getCombatLevel() != 0) {
-						continue;
-					}
+				if (config.highlightDistractedCitizens() && plugin.isDistractedCitizen(npc)) {
 					renderEntity(client, graphics, config.colorDistractedCitizens(), npc);
 
 					// Render the Icon If player not in a house OR has flashing enabled inside the

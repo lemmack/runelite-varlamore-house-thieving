@@ -173,4 +173,9 @@ public interface VarlamoreHouseThievingConfig extends Config {
 		return 25;
 	}
 
+	@ConfigItem(position = 61, section = debugging_section, keyName = "debug_distracted_citizen_logging", name = "Distracted Citizen Logs", description = "Log wealthy citizen distraction detection state")
+	default boolean debugDistractedCitizenLogging() {
+		return false;
+	}
+
 }

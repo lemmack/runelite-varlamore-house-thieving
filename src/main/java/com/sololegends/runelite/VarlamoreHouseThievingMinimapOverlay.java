@@ -50,15 +50,9 @@ public class VarlamoreHouseThievingMinimapOverlay extends Overlay {
 			if (npc == null) {
 				continue;
 			}
-			if (npc.getName().equals(VarlamoreHouseThievingPlugin.WEALTHY_CITIZEN_NAME)) {
+			if (plugin.isWealthyCitizen(npc)) {
 				found_citizen = true;
-				// If they are interacting with child
-				if (config.highlightDistractedCitizens() && npc.isInteracting()) {
-					Actor a = npc.getInteracting();
-					if (a == null || a.getCombatLevel() != 0) {
-						continue;
-					}
-
+				if (config.highlightDistractedCitizens() && plugin.isDistractedCitizen(npc)) {
 					// Render the Icon
 					if (plugin.flick() && (!Houses.inHouse(client.getLocalPlayer()) || config.inHouseDistractionAlerting())) {
 						renderMinimapIcon(client, graphics, plugin.icon(), npc);

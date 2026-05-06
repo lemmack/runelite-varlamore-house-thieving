@@ -39,6 +39,12 @@ public class VarlamoreHouseThievingPlugin extends Plugin {
 	public static final int VICTOR_ID = 13313;
 	public static final int CAIUS_ID = 13314;
 	public static final String WEALTHY_CITIZEN_NAME = "Wealthy citizen";
+	private static final int LEO_ID = 13306;
+	private static final String LEO_NAME = "Leo";
+	private static final String DISTRACTION_MESSAGE = "You notice an urchin distract a wealthy citizen nearby.";
+	private static final int WEALTHY_CITIZEN_DISTRACTION_ANIMATION = 857;
+	private static final int WEALTHY_CITIZEN_DISTRACTION_ALTERNATE_ANIMATION = 865;
+	private static final long DISTRACTED_CITIZEN_DURATION = 25_000;
 
 	public static final int LOCKED_DOOR_ID = 51998;
 	public static final int UNLOCKED_DOOR_ID = 51999;
@@ -112,6 +118,10 @@ public class VarlamoreHouseThievingPlugin extends Plugin {
 	private long flick_threshold = 450;
 	private long last_flick = 0;
 	private boolean flick = false;
+	private long distracted_citizens_started_at = -1;
+	private long distracted_citizens_until = -1;
+	private final Map<Integer, Actor> citizen_interaction_targets = new HashMap<>();
+	private NPC distracted_citizen = null;
 
 	private final void notify(Notification config, String message) {
 		if (System.currentTimeMillis() - last_notify > NOTIFY_TIMEOUT) {
@@ -169,6 +179,251 @@ public class VarlamoreHouseThievingPlugin extends Plugin {
 		return flick || config.disableIconFlashing();
 	}
 
+	public boolean isWealthyCitizen(NPC npc) {
+		return npc != null && VarlamoreHouseThievingPlugin.WEALTHY_CITIZEN_NAME.equals(npc.getName());
+	}
+
+	public boolean isDistractedCitizen(NPC npc) {
+		return isDistractionWindowActive()
+				&& npc != null
+				&& npc == distracted_citizen
+				&& isWealthyCitizen(npc);
+	}
+
+	private boolean isDistractionWindowActive() {
+		return System.currentTimeMillis() <= distracted_citizens_until;
+	}
+
+	private boolean debugDistractionLogging() {
+		return config != null && config.debugDistractedCitizenLogging();
+	}
+
+	private String describeActor(Actor actor) {
+		if (actor == null) {
+			return "null";
+		}
+
+		String description = actor.getClass().getSimpleName()
+				+ "{name=" + actor.getName()
+				+ ", combat=" + actor.getCombatLevel()
+				+ ", interacting=" + actor.isInteracting()
+				+ ", animation=" + actor.getAnimation()
+				+ ", pose=" + actor.getPoseAnimation()
+				+ ", graphic=" + actor.getGraphic()
+				+ ", world=" + actor.getWorldLocation();
+
+		if (actor instanceof NPC) {
+			NPC npc = (NPC) actor;
+			description += ", id=" + npc.getId()
+					+ ", index=" + npc.getIndex();
+		}
+
+		return description + "}";
+	}
+
+	private String describeDistractionState() {
+		long now = System.currentTimeMillis();
+		return "selected=" + describeActor(distracted_citizen)
+				+ ", started=" + distracted_citizens_started_at
+				+ ", until=" + distracted_citizens_until
+				+ ", remaining_ms=" + (distracted_citizens_until - now)
+				+ ", active=" + isDistractionWindowActive();
+	}
+
+	private void logDistractionDebug(String event_type, String message) {
+		if (!debugDistractionLogging()) {
+			return;
+		}
+
+		log.info("[distracted-citizen] {} | {} | state={}", event_type, message, describeDistractionState());
+	}
+
+	private boolean shouldLogDistractionActorEvent(Actor actor) {
+		if (!debugDistractionLogging() || actor == null) {
+			return false;
+		}
+
+		if (getWealthyCitizen(actor) != null) {
+			return true;
+		}
+
+		if (!(actor instanceof NPC) || !isNoncombatActor(actor)) {
+			return false;
+		}
+
+		if (citizen_interaction_targets.containsValue(actor)) {
+			return true;
+		}
+
+		Player player = client.getLocalPlayer();
+		return player != null
+				&& actor.getWorldLocation() != null
+				&& actor.getWorldLocation().distanceTo2D(player.getWorldLocation()) <= 20;
+	}
+
+	private void logDistractionActorEvent(String event_type, Actor actor) {
+		if (!shouldLogDistractionActorEvent(actor)) {
+			return;
+		}
+
+		log.info("[distracted-citizen] {} | actor={} interactingTarget={} overheadText={} | state={}",
+				event_type,
+				describeActor(actor),
+				describeActor(actor.isInteracting() ? actor.getInteracting() : null),
+				actor.getOverheadText(),
+				describeDistractionState());
+	}
+
+	private boolean hasDistractionTrackingState() {
+		return distracted_citizens_started_at != -1
+				|| distracted_citizens_until != -1
+				|| distracted_citizen != null
+				|| !citizen_interaction_targets.isEmpty()
+				|| distraction_alerted;
+	}
+
+	private void trackDistractionWindow(NPC distracted_citizen, String event_type) {
+		boolean window_active = isDistractionWindowActive();
+		String previous_state = describeDistractionState();
+		distracted_citizens_started_at = System.currentTimeMillis();
+		distracted_citizens_until = distracted_citizens_started_at + DISTRACTED_CITIZEN_DURATION;
+		if (distracted_citizen != null) {
+			this.distracted_citizen = distracted_citizen;
+		} else if (!window_active) {
+			this.distracted_citizen = null;
+		}
+		distraction_alerted = false;
+		if (shouldTrackDistractionInCurrentLocation()) {
+			NextUpOverlayPanel.trackDistraction();
+		}
+		if (debugDistractionLogging()) {
+			log.info("[distracted-citizen] {} | trackDistractionWindow selected={} windowWasActive={} previousState={} newState={}",
+					event_type,
+					describeActor(distracted_citizen),
+					window_active,
+					previous_state,
+					describeDistractionState());
+		}
+	}
+
+	private boolean shouldTrackDistractionInCurrentLocation() {
+		Player player = client.getLocalPlayer();
+		return config.enableDistractedOverlay()
+				&& player != null
+				&& ((config.inHouseShowDistraction() && Houses.inLaviniaHouse(player)) || !Houses.inHouse(player));
+	}
+
+	private void resetDistractionTracking() {
+		if (debugDistractionLogging() && hasDistractionTrackingState()) {
+			log.info("[distracted-citizen] Reset | clearing distraction tracking | stateBefore={}",
+					describeDistractionState());
+		}
+		distracted_citizens_started_at = -1;
+		distracted_citizens_until = -1;
+		citizen_interaction_targets.clear();
+		distracted_citizen = null;
+		distraction_alerted = false;
+	}
+
+	private NPC getWealthyCitizen(Actor actor) {
+		if (!(actor instanceof NPC)) {
+			return null;
+		}
+		NPC npc = (NPC) actor;
+		return isWealthyCitizen(npc) ? npc : null;
+	}
+
+	private boolean isNoncombatActor(Actor actor) {
+		return actor != null && actor.getCombatLevel() == 0;
+	}
+
+	private boolean isLeo(Actor actor) {
+		if (!(actor instanceof NPC)) {
+			return false;
+		}
+		NPC npc = (NPC) actor;
+		return npc.getId() == LEO_ID || LEO_NAME.equals(npc.getName());
+	}
+
+	private void observeWealthyCitizenAnimation(Actor actor) {
+		NPC citizen = getWealthyCitizen(actor);
+		if (citizen == null || (citizen.getAnimation() != WEALTHY_CITIZEN_DISTRACTION_ANIMATION
+				&& citizen.getAnimation() != WEALTHY_CITIZEN_DISTRACTION_ALTERNATE_ANIMATION)) {
+			return;
+		}
+
+		Actor interacting = citizen.isInteracting() ? citizen.getInteracting() : null;
+		if (!isLeo(interacting)) {
+			logDistractionDebug("AnimationChanged",
+					"ignored wealthy citizen distraction animation without Leo target citizen=" + describeActor(citizen)
+							+ " target=" + describeActor(interacting));
+			return;
+		}
+
+		if (citizen == distracted_citizen && isDistractionWindowActive()) {
+			return;
+		}
+
+		trackDistractionWindow(citizen, "AnimationChanged");
+	}
+
+	private void removeInteractingCitizen(int npc_index) {
+		citizen_interaction_targets.remove(npc_index);
+	}
+
+	private void pruneInteractingCitizens(Set<Integer> interacting_citizens_seen) {
+		Iterator<Map.Entry<Integer, Actor>> iterator = citizen_interaction_targets.entrySet().iterator();
+		while (iterator.hasNext()) {
+			Map.Entry<Integer, Actor> entry = iterator.next();
+			if (interacting_citizens_seen.contains(entry.getKey())) {
+				continue;
+			}
+			logDistractionDebug("GameTick scan",
+					"prune missing citizen index=" + entry.getKey()
+							+ " previousTarget=" + describeActor(entry.getValue()));
+			iterator.remove();
+		}
+	}
+
+	private void observeWealthyCitizenInteraction(NPC citizen, Actor interacting,
+			Set<Integer> interacting_citizens_seen, String event_type, String direction,
+			Actor source, Actor target) {
+		if (citizen == null || !isNoncombatActor(interacting)) {
+			return;
+		}
+
+		int npc_index = citizen.getIndex();
+		interacting_citizens_seen.add(npc_index);
+		Actor previous_interaction_target = citizen_interaction_targets.get(npc_index);
+		boolean target_changed = previous_interaction_target != interacting;
+		if (target_changed || !"GameTick scan".equals(event_type)
+				|| (isDistractionWindowActive() && distracted_citizen == null)) {
+			logDistractionDebug(event_type,
+					"wealthy/noncombat interaction direction=" + direction
+							+ " source=" + describeActor(source)
+							+ " target=" + describeActor(target)
+							+ " citizen=" + describeActor(citizen)
+							+ " noncombat=" + describeActor(interacting)
+							+ " previousTarget=" + describeActor(previous_interaction_target)
+							+ " targetChanged=" + target_changed);
+		}
+		citizen_interaction_targets.put(npc_index, interacting);
+	}
+
+	private void observeInteraction(Actor source, Actor target, Set<Integer> interacting_citizens_seen, String event_type) {
+		NPC source_citizen = getWealthyCitizen(source);
+		if (source_citizen != null) {
+			observeWealthyCitizenInteraction(source_citizen, target, interacting_citizens_seen, event_type,
+					"wealthy-source", source, target);
+			return;
+		}
+
+		if (isNoncombatActor(source)) {
+			observeWealthyCitizenInteraction(getWealthyCitizen(target), source, interacting_citizens_seen, event_type,
+					"wealthy-target", source, target);
+		}
+	}
+
 	@Subscribe
 	public void onClientTick(ClientTick event) {
 		if (System.currentTimeMillis() - last_flick > flick_threshold) {
@@ -181,6 +436,7 @@ public class VarlamoreHouseThievingPlugin extends Plugin {
 	public void onGameTick(GameTick event) {
 		// Optimization to not run through renderings when not in the varlamore city
 		if (client.getGameState() != GameState.LOGGED_IN || !playerInActivity()) {
+			resetDistractionTracking();
 			return;
 		}
 		// ============================================
@@ -188,7 +444,7 @@ public class VarlamoreHouseThievingPlugin extends Plugin {
 		// ============================================
 		boolean in_house_distract = config.inHouseShowDistraction() && Houses.inLaviniaHouse(client.getLocalPlayer());
 		boolean in_house = Houses.inHouse(client.getLocalPlayer());
-		boolean found_distracted = false;
+		Set<Integer> interacting_citizens_seen = new HashSet<>();
 		for (NPC npc : getCachedNPCs()) {
 			if (npc == null) {
 				continue;
@@ -214,27 +470,17 @@ public class VarlamoreHouseThievingPlugin extends Plugin {
 					NOTIFIED.remove(npc.getId());
 				}
 			}
-			if (npc.getName().equals(VarlamoreHouseThievingPlugin.WEALTHY_CITIZEN_NAME)) {
-				// If they are interacting with child
-				if (npc.isInteracting()) {
-					Actor a = npc.getInteracting();
-					if (a == null || a.getCombatLevel() != 0) {
-						continue;
-					}
-					found_distracted = true;
-					continue;
-				}
-			}
+			observeInteraction(npc, npc.isInteracting() ? npc.getInteracting() : null, interacting_citizens_seen,
+					"GameTick scan");
 		}
+		pruneInteractingCitizens(interacting_citizens_seen);
+		boolean found_distracted = isDistractionWindowActive() && distracted_citizen != null;
 		// If we found a distracted citizen alert if needed
 		if (found_distracted && !distraction_alerted) {
 			// If player not in a house
 			if (in_house_distract || !in_house) {
 				if ((config.enableDistractedOverlay() || config.notifyOnDistracted().isEnabled())) {
 					distraction_alerted = true;
-					if (config.enableDistractedOverlay()) {
-						NextUpOverlayPanel.trackDistraction();
-					}
 					// Cancel notification IF player in house and config says to
 					if (config.notifyOnDistracted().isEnabled()
 							&& (!Houses.inHouse(client.getLocalPlayer()) || config.inHouseDistractionAlerting())) {
@@ -291,6 +537,59 @@ public class VarlamoreHouseThievingPlugin extends Plugin {
 				&& config.disableStatueSoundEffect()
 				&& Houses.inHouse(client.getLocalPlayer())) {
 			sound.consume();
+		}
+	}
+
+	@Subscribe
+	public void onAnimationChanged(AnimationChanged animation_changed) {
+		if (client.getGameState() != GameState.LOGGED_IN || client.getLocalPlayer() == null || !playerInActivity()) {
+			return;
+		}
+
+		logDistractionActorEvent("AnimationChanged", animation_changed.getActor());
+		observeWealthyCitizenAnimation(animation_changed.getActor());
+	}
+
+	@Subscribe
+	public void onGraphicChanged(GraphicChanged graphic_changed) {
+		if (client.getGameState() != GameState.LOGGED_IN || client.getLocalPlayer() == null || !playerInActivity()) {
+			return;
+		}
+
+		logDistractionActorEvent("GraphicChanged", graphic_changed.getActor());
+	}
+
+	@Subscribe
+	public void onNpcDespawned(NpcDespawned npc_despawned) {
+		NPC npc = npc_despawned.getNpc();
+		if (isWealthyCitizen(npc)) {
+			logDistractionDebug("NpcDespawned",
+					"wealthy citizen despawned npc=" + describeActor(npc)
+							+ " wasSelected=" + (npc == distracted_citizen));
+			removeInteractingCitizen(npc.getIndex());
+			if (npc == distracted_citizen) {
+				distracted_citizen = null;
+				logDistractionDebug("NpcDespawned", "cleared selected distracted citizen");
+			}
+		}
+	}
+
+	@Subscribe
+	public void onInteractingChanged(InteractingChanged interacting_changed) {
+		if (client.getGameState() != GameState.LOGGED_IN || client.getLocalPlayer() == null || !playerInActivity()) {
+			return;
+		}
+
+		observeInteraction(interacting_changed.getSource(), interacting_changed.getTarget(), new HashSet<>(),
+				"InteractingChanged");
+	}
+
+	@Subscribe
+	public void onChatMessage(ChatMessage chatMessage) {
+		if (chatMessage.getType() == ChatMessageType.GAMEMESSAGE
+				&& DISTRACTION_MESSAGE.equals(chatMessage.getMessage())) {
+			logDistractionDebug("ChatMessage", "distraction message received");
+			trackDistractionWindow(null, "ChatMessage");
 		}
 	}
 
